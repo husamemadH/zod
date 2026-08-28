@@ -296,6 +296,23 @@ export function floatSafeRemainder(val: number, step: number): number {
 
 const EVALUATING = /* @__PURE__*/ Symbol("evaluating");
 
+// Like `defineLazy`, but the accessor lives on the prototype. An own accessor puts every instance after the first into v8 dictionary mode, which turns every property read on the schema into a hash lookup; installing once per prototype and caching a plain data property per instance keeps them fast and stays lazy, so a self-referential shape is still not resolved during construction.
+export function defineLazyProto(inst: object, key: string, compute: (self: any) => unknown): void {
+  const proto = Object.getPrototypeOf(inst);
+  if (key in proto) return;
+  Object.defineProperty(proto, key, {
+    configurable: true,
+    get(this: any) {
+      const value = compute(this);
+      Object.defineProperty(this, key, { configurable: true, writable: true, enumerable: false, value });
+      return value;
+    },
+    set(this: any, value: unknown) {
+      Object.defineProperty(this, key, { configurable: true, writable: true, enumerable: false, value });
+    },
+  });
+}
+
 export function defineLazy<T, K extends keyof T>(object: T, key: K, getter: () => T[K]): void {
   let value: T[K] | typeof EVALUATING | undefined = undefined;
   Object.defineProperty(object, key, {
