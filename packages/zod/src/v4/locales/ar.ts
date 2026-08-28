@@ -2,16 +2,50 @@ import type { $ZodStringFormats } from "../core/checks.js";
 import type * as errors from "../core/errors.js";
 import * as util from "../core/util.js";
 
+interface ArabicUnit {
+  few: string;
+  many: string;
+  other: string;
+}
+
+interface ArabicSizable {
+  unit: ArabicUnit;
+  verb: string;
+}
+
+// counted nouns agree with the numeral: plural for 3-10, accusative singular for 11-99, singular otherwise
+function getArabicPlural(count: number | bigint, unit: ArabicUnit): string {
+  const n = Number(typeof count === "bigint" ? (count < 0n ? -count : count) % 100n : Math.abs(count) % 100);
+  if (n >= 3 && n <= 10) return unit.few;
+  if (n >= 11 && n <= 99) return unit.many;
+  return unit.other;
+}
+
 const error: () => errors.$ZodErrorMap = () => {
-  const Sizable: Record<string, { unit: string; verb: string }> = {
-    string: { unit: "حرف", verb: "أن يحوي" },
-    file: { unit: "بايت", verb: "أن يحوي" },
-    array: { unit: "عنصر", verb: "أن يحوي" },
-    set: { unit: "عنصر", verb: "أن يحوي" },
-    map: { unit: "عنصر", verb: "أن يحوي" },
+  const Sizable: Record<string, ArabicSizable> = {
+    string: {
+      unit: { few: "أحرف", many: "حرفًا", other: "حرف" },
+      verb: "أن يحتوي على",
+    },
+    file: {
+      unit: { few: "بايتات", many: "بايتًا", other: "بايت" },
+      verb: "أن يحتوي على",
+    },
+    array: {
+      unit: { few: "عناصر", many: "عنصرًا", other: "عنصر" },
+      verb: "أن تحتوي على",
+    },
+    set: {
+      unit: { few: "عناصر", many: "عنصرًا", other: "عنصر" },
+      verb: "أن تحتوي على",
+    },
+    map: {
+      unit: { few: "عناصر", many: "عنصرًا", other: "عنصر" },
+      verb: "أن تحتوي على",
+    },
   };
 
-  function getSizing(origin: string): { unit: string; verb: string } | null {
+  function getSizing(origin: string): ArabicSizable | null {
     return Sizable[origin] ?? null;
   }
 
@@ -41,11 +75,11 @@ const error: () => errors.$ZodErrorMap = () => {
     mac: "عنوان MAC",
     cidrv4: "مدى عناوين بصيغة IPv4",
     cidrv6: "مدى عناوين بصيغة IPv6",
-    base64: "نَص بترميز base64-encoded",
-    base64url: "نَص بترميز base64url-encoded",
-    json_string: "نَص على هيئة JSON",
+    base64: "نص بترميز base64",
+    base64url: "نص بترميز base64url",
+    json_string: "نص على هيئة JSON",
     e164: "رقم هاتف بمعيار E.164",
-    credit_card: "رقم بطاقة الائتمان",
+    credit_card: "رقم بطاقة ائتمان",
     jwt: "JWT",
     template_literal: "مدخل",
   };
@@ -53,15 +87,40 @@ const error: () => errors.$ZodErrorMap = () => {
   const TypeDictionary: {
     [k in errors.$ZodInvalidTypeExpected | (string & {})]?: string;
   } = {
+    string: "نص",
+    number: "رقم",
+    int: "عدد صحيح",
+    boolean: "قيمة منطقية",
+    bigint: "عدد صحيح كبير",
+    symbol: "رمز",
+    undefined: "قيمة غير معرفة",
+    null: "قيمة فارغة",
+    date: "تاريخ",
+    array: "مصفوفة",
+    object: "كائن",
+    tuple: "صف",
+    record: "سجل",
+    map: "خريطة",
+    set: "مجموعة",
+    file: "ملف",
+    function: "دالة",
+    nonoptional: "قيمة غير اختيارية",
     nan: "NaN",
   };
+
+  function getTypeName(type: errors.$ZodInvalidTypeExpected, input?: unknown): string {
+    if (type === "number" && typeof input === "number" && !Number.isFinite(input)) {
+      return String(input);
+    }
+    return TypeDictionary[type] ?? type;
+  }
 
   return (issue) => {
     switch (issue.code) {
       case "invalid_type": {
-        const expected = TypeDictionary[issue.expected] ?? issue.expected;
+        const expected = getTypeName(issue.expected);
         const receivedType = util.parsedType(issue.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
+        const received = getTypeName(receivedType, issue.input);
         if (/^[A-Z]/.test(issue.expected)) {
           return `مدخلات غير مقبولة: يفترض إدخال instanceof ${issue.expected}، ولكن تم إدخال ${received}`;
         }
@@ -72,39 +131,51 @@ const error: () => errors.$ZodErrorMap = () => {
           return `مدخلات غير مقبولة: يفترض إدخال ${util.stringifyPrimitive(issue.values[0])}`;
         return `اختيار غير مقبول: يتوقع انتقاء أحد هذه الخيارات: ${util.joinValues(issue.values, "|")}`;
       case "too_big": {
-        const adj = issue.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue.origin);
-        if (sizing)
-          return ` أكبر من اللازم: يفترض أن تكون ${issue.origin ?? "القيمة"} ${adj} ${issue.maximum.toString()} ${sizing.unit ?? "عنصر"}`;
-        return `أكبر من اللازم: يفترض أن تكون ${issue.origin ?? "القيمة"} ${adj} ${issue.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue.inclusive ? ">=" : ">";
+        const origin = TypeDictionary[issue.origin] ?? "القيمة";
+        const max = issue.maximum.toString();
         const sizing = getSizing(issue.origin);
         if (sizing) {
-          return `أصغر من اللازم: يفترض لـ ${issue.origin} أن يكون ${adj} ${issue.minimum.toString()} ${sizing.unit}`;
+          const unit = getArabicPlural(issue.maximum, sizing.unit);
+          if (issue.exact) return `أكبر من اللازم: يفترض لـ${origin} ${sizing.verb} ${max} ${unit} بالضبط`;
+          return `أكبر من اللازم: يفترض لـ${origin} ${sizing.verb} ${issue.inclusive ? "<=" : "<"} ${max} ${unit}`;
         }
-
-        return `أصغر من اللازم: يفترض لـ ${issue.origin} أن يكون ${adj} ${issue.minimum.toString()}`;
+        if (issue.exact) return `أكبر من اللازم: يفترض لـ${origin} أن يساوي ${max} بالضبط`;
+        return `أكبر من اللازم: يفترض لـ${origin} أن يكون ${issue.inclusive ? "<=" : "<"} ${max}`;
+      }
+      case "too_small": {
+        const origin = TypeDictionary[issue.origin] ?? "القيمة";
+        const min = issue.minimum.toString();
+        const sizing = getSizing(issue.origin);
+        if (sizing) {
+          const unit = getArabicPlural(issue.minimum, sizing.unit);
+          if (issue.exact) return `أصغر من اللازم: يفترض لـ${origin} ${sizing.verb} ${min} ${unit} بالضبط`;
+          return `أصغر من اللازم: يفترض لـ${origin} ${sizing.verb} ${issue.inclusive ? ">=" : ">"} ${min} ${unit}`;
+        }
+        if (issue.exact) return `أصغر من اللازم: يفترض لـ${origin} أن يساوي ${min} بالضبط`;
+        return `أصغر من اللازم: يفترض لـ${origin} أن يكون ${issue.inclusive ? ">=" : ">"} ${min}`;
       }
       case "invalid_format": {
         const _issue = issue as errors.$ZodStringFormatIssues;
-        if (_issue.format === "starts_with") return `نَص غير مقبول: يجب أن يبدأ بـ "${issue.prefix}"`;
-        if (_issue.format === "ends_with") return `نَص غير مقبول: يجب أن ينتهي بـ "${_issue.suffix}"`;
-        if (_issue.format === "includes") return `نَص غير مقبول: يجب أن يتضمَّن "${_issue.includes}"`;
-        if (_issue.format === "regex") return `نَص غير مقبول: يجب أن يطابق النمط ${_issue.pattern}`;
+        if (_issue.format === "starts_with") return `نص غير مقبول: يجب أن يبدأ بـ "${_issue.prefix}"`;
+        if (_issue.format === "ends_with") return `نص غير مقبول: يجب أن ينتهي بـ "${_issue.suffix}"`;
+        if (_issue.format === "includes") return `نص غير مقبول: يجب أن يتضمن "${_issue.includes}"`;
+        if (_issue.format === "regex") return `نص غير مقبول: يجب أن يطابق النمط ${_issue.pattern}`;
         return `${FormatDictionary[_issue.format] ?? issue.format} غير مقبول`;
       }
       case "not_multiple_of":
         return `رقم غير مقبول: يجب أن يكون من مضاعفات ${issue.divisor}`;
-      case "unrecognized_keys":
-        return `معرف${issue.keys.length > 1 ? "ات" : ""} غريب${issue.keys.length > 1 ? "ة" : ""}: ${util.joinValues(issue.keys, "، ")}`;
+      case "unrecognized_keys": {
+        const keys = util.joinValues(issue.keys, "، ");
+        if (issue.keys.length === 1) return `مفتاح غير معروف: ${keys}`;
+        if (issue.keys.length === 2) return `مفتاحان غير معروفان: ${keys}`;
+        return `مفاتيح غير معروفة: ${keys}`;
+      }
       case "invalid_key":
-        return `معرف غير مقبول في ${issue.origin}`;
+        return `مفتاح غير مقبول في ${TypeDictionary[issue.origin] ?? issue.origin}`;
       case "invalid_union":
         return "مدخل غير مقبول";
       case "invalid_element":
-        return `مدخل غير مقبول في ${issue.origin}`;
+        return `مدخل غير مقبول في ${TypeDictionary[issue.origin] ?? issue.origin}`;
       default:
         return "مدخل غير مقبول";
     }
